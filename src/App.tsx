@@ -41,7 +41,8 @@ const DEFAULT_FUEL_TYPES = [
   { id: "ron95_subsidized", name: "RON 95 (Subsidized)", price: 1.99 },
   { id: "ron95", name: "RON 95", price: 2.05 },
   { id: "ron97", name: "RON 97", price: 3.47 },
-  { id: "diesel", name: "Diesel", price: 3.35 },
+  { id: "diesel", name: "Diesel (Peninsular)", price: 3.35 },
+  { id: "diesel_east", name: "Diesel (East Malaysia)", price: 2.15 },
 ];
 
 export default function App() {
@@ -85,9 +86,15 @@ export default function App() {
 
       const data = JSON.parse(response.text || "[]");
       if (data && data.length > 0) {
-        setFuelTypes(data);
-        // Update current selected fuel price if it matches
-        const current = data.find((f: any) => f.id === selectedFuel);
+        // Merge live prices with static subsidized/regional options
+        const merged = DEFAULT_FUEL_TYPES.map(def => {
+          const live = data.find((f: any) => f.id === def.id || f.name === def.name);
+          return live ? { ...def, price: live.price } : def;
+        });
+        setFuelTypes(merged);
+        
+        // Update current selected fuel price
+        const current = merged.find((f: any) => f.id === selectedFuel);
         if (current) setFuelPrice(current.price);
         setLastUpdated(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
       }
@@ -102,14 +109,17 @@ export default function App() {
     fetchLivePrices();
   }, []);
 
+  const [groundingLinks, setGroundingLinks] = useState<{ title: string; uri: string }[]>([]);
+
   const calculateDistance = async () => {
     if (!from || !to) return;
     setIsLoading(true);
     setError(null);
+    setGroundingLinks([]);
     try {
       const response = await ai.models.generateContent({
         model: "gemini-3-flash-preview",
-        contents: `Using Google Maps data, what is the exact driving distance in kilometers between "${from}" and "${to}" in Malaysia? Return only the numerical value in km.`,
+        contents: `Using the Google Maps tool, find the exact driving distance (fastest route) in kilometers for a car between "${from}" and "${to}" in Malaysia. Return only the numerical value in km.`,
         config: {
           tools: [{ googleMaps: {} }],
         },
@@ -117,10 +127,23 @@ export default function App() {
 
       const text = response.text || "";
       const match = text.match(/(\d+(\.\d+)?)/);
+      
+      // Extract grounding chunks as required by instructions
+      const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks;
+      if (chunks) {
+        const links = chunks
+          .filter((chunk: any) => chunk.maps?.uri)
+          .map((chunk: any) => ({
+            title: chunk.maps.title || "View on Google Maps",
+            uri: chunk.maps.uri
+          }));
+        setGroundingLinks(links);
+      }
+
       if (match) {
         setDistance(parseFloat(match[1]));
       } else {
-        setError("Could not calculate distance. Please ensure locations are valid.");
+        setError("Could not calculate distance. Please ensure locations are valid and specific.");
       }
     } catch (err) {
       console.error(err);
@@ -235,16 +258,22 @@ export default function App() {
                   {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : "Calculate Trip"}
                 </button>
                 
-                <AnimatePresence>
-                  {distance && (
+                <AnimatePresence mode="wait">
+                  {distance !== null && (
                     <motion.div 
-                      initial={{ opacity: 0, height: 0 }}
-                      animate={{ opacity: 1, height: "auto" }}
-                      exit={{ opacity: 0, height: 0 }}
-                      className="flex items-center gap-2 text-emerald-400 font-medium bg-emerald-500/5 border border-emerald-500/10 p-4 rounded-2xl"
+                      key="distance-display"
+                      initial={{ opacity: 0, y: -10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -10 }}
+                      className="flex items-center gap-4 text-emerald-400 font-medium bg-emerald-500/10 border border-emerald-500/20 p-6 rounded-2xl shadow-xl shadow-emerald-500/5"
                     >
-                      <CheckCircle2 className="w-5 h-5" />
-                      Total Distance: <span className="text-white ml-1">{distance} km</span>
+                      <div className="w-12 h-12 rounded-xl bg-emerald-500/20 flex items-center justify-center">
+                        <CheckCircle2 className="w-6 h-6" />
+                      </div>
+                      <div className="flex flex-col">
+                        <span className="text-[10px] text-emerald-400/60 uppercase font-bold tracking-widest mb-1">Google Maps Distance</span>
+                        <span className="text-white text-2xl font-black tracking-tight">{distance.toLocaleString()} <span className="text-sm font-medium text-white/40">km</span></span>
+                      </div>
                     </motion.div>
                   )}
                 </AnimatePresence>
@@ -381,24 +410,74 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Map Preview */}
-              <div className="relative h-48 rounded-[32px] bg-white/5 border border-white/10 overflow-hidden group">
-                <div className="absolute inset-0 opacity-40 group-hover:scale-110 transition-transform duration-1000">
-                  <img 
-                    src="https://picsum.photos/seed/kualalumpur/800/400?grayscale" 
-                    alt="Map Preview" 
-                    className="w-full h-full object-cover"
-                    referrerPolicy="no-referrer"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0A] to-transparent" />
-                </div>
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <div className="px-5 py-2.5 rounded-full bg-black/60 backdrop-blur-md border border-white/10 text-xs font-bold flex items-center gap-2">
-                    <Navigation className="w-3 h-3 text-emerald-400" />
-                    Route Preview Available
+                {/* Map Preview */}
+                <div className="relative h-64 rounded-[32px] bg-white/5 border border-white/10 overflow-hidden group">
+                  {from && to ? (
+                    <iframe
+                      width="100%"
+                      height="100%"
+                      style={{ border: 0 }}
+                      loading="lazy"
+                      allowFullScreen
+                      referrerPolicy="no-referrer"
+                      src={`https://www.google.com/maps/embed/v1/directions?key=YOUR_API_KEY&origin=${encodeURIComponent(from)}&destination=${encodeURIComponent(to)}&mode=driving`.replace('YOUR_API_KEY', '')} // Note: Without a key, this might not work perfectly, but we'll use a fallback search URL
+                    ></iframe>
+                  ) : (
+                    <div className="absolute inset-0 opacity-40 group-hover:scale-110 transition-transform duration-1000">
+                      <img 
+                        src="https://picsum.photos/seed/kualalumpur/800/400?grayscale" 
+                        alt="Map Preview" 
+                        className="w-full h-full object-cover"
+                        referrerPolicy="no-referrer"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0A] to-transparent" />
+                    </div>
+                  )}
+                  
+                  {/* Fallback to search embed if directions fail or for better compatibility */}
+                  {from && to && (
+                    <iframe
+                      width="100%"
+                      height="100%"
+                      style={{ border: 0, position: 'absolute', top: 0, left: 0 }}
+                      loading="lazy"
+                      allowFullScreen
+                      referrerPolicy="no-referrer"
+                      src={`https://maps.google.com/maps?q=${encodeURIComponent(from)}+to+${encodeURIComponent(to)}&output=embed`}
+                    ></iframe>
+                  )}
+
+                  <div className="absolute top-4 right-4 z-20">
+                    <div className="px-5 py-2.5 rounded-full bg-black/60 backdrop-blur-md border border-white/10 text-xs font-bold flex items-center gap-2">
+                      <Navigation className="w-3 h-3 text-emerald-400" />
+                      Route Preview
+                    </div>
                   </div>
                 </div>
-              </div>
+
+                {/* Grounding Links */}
+                {groundingLinks.length > 0 && (
+                  <div className="space-y-3">
+                    <p className="text-[10px] text-white/40 uppercase font-bold tracking-widest px-2">Verified Sources</p>
+                    <div className="flex flex-col gap-2">
+                      {groundingLinks.map((link, idx) => (
+                        <a 
+                          key={idx}
+                          href={link.uri}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-center justify-between p-4 rounded-2xl bg-white/5 border border-white/5 hover:bg-white/[0.08] transition-all group"
+                        >
+                          <div className="flex items-center gap-3">
+                            <Globe className="w-4 h-4 text-emerald-400" />
+                            <span className="text-xs font-medium truncate max-w-[200px]">{link.title}</span>
+                          </div>
+                          <ChevronRight className="w-4 h-4 text-white/20 group-hover:text-emerald-400 transition-colors" />
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
             </div>
           </div>
         </motion.div>

@@ -1,0 +1,5 @@
+{
+  "name": "FuelWise Malaysia",
+  "description": "A modern, high-converting fuel cost calculator for Malaysian drivers. Plan smarter trips and optimize your fuel spending.",
+  "requestFramePermissions": ["geolocation"]
+}

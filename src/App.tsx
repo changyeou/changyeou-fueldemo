@@ -23,11 +23,45 @@ import {
   Globe
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { GoogleGenAI, Type } from "@google/genai";
 import { cn } from "@/src/lib/utils";
+import { MapContainer, TileLayer, Marker, Popup, useMap, Polyline } from "react-leaflet";
+import L from "leaflet";
 
-// Initialize Gemini
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+// Fix for default marker icons in Leaflet with React
+// @ts-ignore
+delete L.Icon.Default.prototype._getIconUrl;
+L.Icon.Default.mergeOptions({
+  iconUrl: "https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png",
+  iconRetinaUrl: "https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png",
+  shadowUrl: "https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png",
+});
+
+// Haversine Formula
+const haversine = (lat1: number, lon1: number, lat2: number, lon2: number) => {
+  const R = 6371; // Earth's radius in km
+  const dLat = (lat2 - lat1) * (Math.PI / 180);
+  const dLon = (lon2 - lon1) * (Math.PI / 180);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1 * (Math.PI / 180)) *
+      Math.cos(lat2 * (Math.PI / 180)) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+};
+
+// Map Updater Component
+function MapUpdater({ coords }: { coords: [number, number][] }) {
+  const map = useMap();
+  useEffect(() => {
+    if (coords.length > 0) {
+      const bounds = L.latLngBounds(coords);
+      map.fitBounds(bounds, { padding: [50, 50] });
+    }
+  }, [coords, map]);
+  return null;
+}
 
 const VEHICLE_TYPES = [
   { id: "motorbike", name: "Motorbike", icon: Bike, efficiency: 40, color: "from-blue-400 to-blue-600" },
@@ -61,54 +95,17 @@ export default function App() {
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
 
   const fetchLivePrices = async () => {
-    setIsFetchingPrices(true);
-    try {
-      const response = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
-        contents: "Extract the latest fuel prices for RON 95, RON 97, and Diesel in Malaysia from https://www.setel.com/latest-fuel-prices-malaysia. Return them as a JSON array of objects with 'id', 'name', and 'price' (number).",
-        config: {
-          tools: [{ urlContext: {} }],
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                id: { type: Type.STRING },
-                name: { type: Type.STRING },
-                price: { type: Type.NUMBER }
-              },
-              required: ["id", "name", "price"]
-            }
-          }
-        }
-      });
-
-      const data = JSON.parse(response.text || "[]");
-      if (data && data.length > 0) {
-        // Merge live prices with static subsidized/regional options
-        const merged = DEFAULT_FUEL_TYPES.map(def => {
-          const live = data.find((f: any) => f.id === def.id || f.name === def.name);
-          return live ? { ...def, price: live.price } : def;
-        });
-        setFuelTypes(merged);
-        
-        // Update current selected fuel price
-        const current = merged.find((f: any) => f.id === selectedFuel);
-        if (current) setFuelPrice(current.price);
-        setLastUpdated(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-      }
-    } catch (err) {
-      console.error("Failed to fetch live prices:", err);
-    } finally {
-      setIsFetchingPrices(false);
-    }
+    // Gemini-based live price fetching removed to ensure zero API keys requirement.
+    // Using static defaults as per "No Keys" instruction.
+    setFuelTypes(DEFAULT_FUEL_TYPES);
+    setLastUpdated("Static");
   };
 
   useEffect(() => {
     fetchLivePrices();
   }, []);
 
+  const [routeCoords, setRouteCoords] = useState<[number, number][]>([]);
   const [groundingLinks, setGroundingLinks] = useState<{ title: string; uri: string }[]>([]);
 
   const calculateDistance = async () => {
@@ -116,38 +113,43 @@ export default function App() {
     setIsLoading(true);
     setError(null);
     setGroundingLinks([]);
+    setRouteCoords([]);
+    
     try {
-      const response = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
-        contents: `Using the Google Maps tool, find the exact driving distance (fastest route) in kilometers for a car between "${from}" and "${to}" in Malaysia. Return only the numerical value in km.`,
-        config: {
-          tools: [{ googleMaps: {} }],
-        },
-      });
-
-      const text = response.text || "";
-      const match = text.match(/(\d+(\.\d+)?)/);
+      // Geocode "From"
+      const fromRes = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(from + ", Malaysia")}&limit=1`);
+      const fromData = await fromRes.json();
       
-      // Extract grounding chunks as required by instructions
-      const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks;
-      if (chunks) {
-        const links = chunks
-          .filter((chunk: any) => chunk.maps?.uri)
-          .map((chunk: any) => ({
-            title: chunk.maps.title || "View on Google Maps",
-            uri: chunk.maps.uri
-          }));
-        setGroundingLinks(links);
+      // Geocode "To"
+      const toRes = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(to + ", Malaysia")}&limit=1`);
+      const toData = await toRes.json();
+
+      if (fromData.length === 0 || toData.length === 0) {
+        throw new Error("Could not find one or both locations. Please be more specific.");
       }
 
-      if (match) {
-        setDistance(parseFloat(match[1]));
-      } else {
-        setError("Could not calculate distance. Please ensure locations are valid and specific.");
-      }
-    } catch (err) {
+      const lat1 = parseFloat(fromData[0].lat);
+      const lon1 = parseFloat(fromData[0].lon);
+      const lat2 = parseFloat(toData[0].lat);
+      const lon2 = parseFloat(toData[0].lon);
+
+      // Calculate straight-line distance
+      const straightLineDist = haversine(lat1, lon1, lat2, lon2);
+      
+      // Apply Road Factor of 1.3
+      const roadDist = straightLineDist * 1.3;
+      
+      setDistance(parseFloat(roadDist.toFixed(2)));
+      setRouteCoords([[lat1, lon1], [lat2, lon2]]);
+      
+      setGroundingLinks([
+        { title: `From: ${fromData[0].display_name}`, uri: `https://www.openstreetmap.org/#map=15/${lat1}/${lon1}` },
+        { title: `To: ${toData[0].display_name}`, uri: `https://www.openstreetmap.org/#map=15/${lat2}/${lon2}` }
+      ]);
+
+    } catch (err: any) {
       console.error(err);
-      setError("An error occurred while calculating distance. Please try again.");
+      setError(err.message || "An error occurred while calculating distance.");
     } finally {
       setIsLoading(false);
     }
@@ -259,20 +261,22 @@ export default function App() {
                 </button>
                 
                 <AnimatePresence mode="wait">
-                  {distance !== null && (
+                  {distance !== null && distance > 0 && (
                     <motion.div 
                       key="distance-display"
-                      initial={{ opacity: 0, y: -10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -10 }}
+                      initial={{ opacity: 0, scale: 0.95 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      exit={{ opacity: 0, scale: 0.95 }}
                       className="flex items-center gap-4 text-emerald-400 font-medium bg-emerald-500/10 border border-emerald-500/20 p-6 rounded-2xl shadow-xl shadow-emerald-500/5"
                     >
-                      <div className="w-12 h-12 rounded-xl bg-emerald-500/20 flex items-center justify-center">
+                      <div className="w-12 h-12 rounded-xl bg-emerald-500/20 flex items-center justify-center shrink-0">
                         <CheckCircle2 className="w-6 h-6" />
                       </div>
                       <div className="flex flex-col">
-                        <span className="text-[10px] text-emerald-400/60 uppercase font-bold tracking-widest mb-1">Google Maps Distance</span>
-                        <span className="text-white text-2xl font-black tracking-tight">{distance.toLocaleString()} <span className="text-sm font-medium text-white/40">km</span></span>
+                        <span className="text-[10px] text-emerald-400/60 uppercase font-bold tracking-widest mb-1">Estimated Road Distance</span>
+                        <span className="text-white text-3xl font-black tracking-tight leading-none">
+                          {distance.toLocaleString()} <span className="text-sm font-medium text-white/40 ml-1">km</span>
+                        </span>
                       </div>
                     </motion.div>
                   )}
@@ -411,41 +415,26 @@ export default function App() {
               </div>
 
                 {/* Map Preview */}
-                <div className="relative h-64 rounded-[32px] bg-white/5 border border-white/10 overflow-hidden group">
-                  {from && to ? (
-                    <iframe
-                      width="100%"
-                      height="100%"
-                      style={{ border: 0 }}
-                      loading="lazy"
-                      allowFullScreen
-                      referrerPolicy="no-referrer"
-                      src={`https://www.google.com/maps/embed/v1/directions?key=YOUR_API_KEY&origin=${encodeURIComponent(from)}&destination=${encodeURIComponent(to)}&mode=driving`.replace('YOUR_API_KEY', '')} // Note: Without a key, this might not work perfectly, but we'll use a fallback search URL
-                    ></iframe>
-                  ) : (
-                    <div className="absolute inset-0 opacity-40 group-hover:scale-110 transition-transform duration-1000">
-                      <img 
-                        src="https://picsum.photos/seed/kualalumpur/800/400?grayscale" 
-                        alt="Map Preview" 
-                        className="w-full h-full object-cover"
-                        referrerPolicy="no-referrer"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0A] to-transparent" />
-                    </div>
-                  )}
-                  
-                  {/* Fallback to search embed if directions fail or for better compatibility */}
-                  {from && to && (
-                    <iframe
-                      width="100%"
-                      height="100%"
-                      style={{ border: 0, position: 'absolute', top: 0, left: 0 }}
-                      loading="lazy"
-                      allowFullScreen
-                      referrerPolicy="no-referrer"
-                      src={`https://maps.google.com/maps?q=${encodeURIComponent(from)}+to+${encodeURIComponent(to)}&output=embed`}
-                    ></iframe>
-                  )}
+                <div className="relative h-64 rounded-[32px] bg-white/5 border border-white/10 overflow-hidden group z-0">
+                  <MapContainer 
+                    center={[4.2105, 101.9758]} 
+                    zoom={6} 
+                    style={{ height: '100%', width: '100%', background: '#0A0A0A' }}
+                    zoomControl={false}
+                  >
+                    <TileLayer
+                      url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
+                      attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
+                    />
+                    {routeCoords.length === 2 && (
+                      <>
+                        <Marker position={routeCoords[0]} />
+                        <Marker position={routeCoords[1]} />
+                        <Polyline positions={routeCoords} color="#10b981" weight={3} dashArray="5, 10" />
+                        <MapUpdater coords={routeCoords} />
+                      </>
+                    )}
+                  </MapContainer>
 
                   <div className="absolute top-4 right-4 z-20">
                     <div className="px-5 py-2.5 rounded-full bg-black/60 backdrop-blur-md border border-white/10 text-xs font-bold flex items-center gap-2">
@@ -458,7 +447,7 @@ export default function App() {
                 {/* Grounding Links */}
                 {groundingLinks.length > 0 && (
                   <div className="space-y-3">
-                    <p className="text-[10px] text-white/40 uppercase font-bold tracking-widest px-2">Verified Sources</p>
+                    <p className="text-[10px] text-white/40 uppercase font-bold tracking-widest px-2">Verified Sources (OpenStreetMap)</p>
                     <div className="flex flex-col gap-2">
                       {groundingLinks.map((link, idx) => (
                         <a 
@@ -478,6 +467,10 @@ export default function App() {
                     </div>
                   </div>
                 )}
+                
+                <p className="text-[10px] text-white/20 text-center italic mt-4">
+                  Distances are estimated road calculations.
+                </p>
             </div>
           </div>
         </motion.div>

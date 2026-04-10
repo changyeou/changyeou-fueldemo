@@ -73,9 +73,9 @@ const VEHICLE_TYPES = [
 
 const DEFAULT_FUEL_TYPES = [
   { id: "ron95_subsidized", name: "RON 95 (Subsidized)", price: 1.99 },
-  { id: "ron95", name: "RON 95", price: 2.05 },
-  { id: "ron97", name: "RON 97", price: 3.47 },
-  { id: "diesel", name: "Diesel (Peninsular)", price: 3.35 },
+  { id: "ron95", name: "RON 95", price: 4.27 },
+  { id: "ron97", name: "RON 97", price: 5.35 },
+  { id: "diesel", name: "Diesel (Peninsular)", price: 6.72 },
   { id: "diesel_east", name: "Diesel (East Malaysia)", price: 2.15 },
 ];
 
@@ -84,7 +84,7 @@ export default function App() {
   const [to, setTo] = useState("");
   const [distance, setDistance] = useState<number | null>(null);
   const [fuelTypes, setFuelTypes] = useState(DEFAULT_FUEL_TYPES);
-  const [fuelPrice, setFuelPrice] = useState(2.05);
+  const [fuelPrice, setFuelPrice] = useState(4.27);
   const [selectedFuel, setSelectedFuel] = useState("ron95");
   const [selectedVehicle, setSelectedVehicle] = useState(VEHICLE_TYPES[2]); // Sedan default
   const [isCustomEfficiency, setIsCustomEfficiency] = useState(false);

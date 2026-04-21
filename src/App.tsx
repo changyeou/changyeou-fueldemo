@@ -27,6 +27,7 @@ import { Analytics } from "@vercel/analytics/react";
 import { cn } from "@/src/lib/utils";
 import { MapContainer, TileLayer, Marker, Popup, useMap, Polyline } from "react-leaflet";
 import L from "leaflet";
+import { Analytics } from '@vercel/analytics/react';
 
 // Fix for default marker icons in Leaflet with React
 // @ts-ignore
